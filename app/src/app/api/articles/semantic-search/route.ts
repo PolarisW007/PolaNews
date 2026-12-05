@@ -2,18 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db/schema';
 import { rowToArticle, ARTICLE_JOIN } from '@/lib/db/helpers';
 
-const LLM_API_KEY = process.env.LLM_API_KEY || '';
-const LLM_API_BASE = process.env.LLM_API_BASE || 'https://api.openai.com/v1';
+const EMBEDDING_API_KEY = process.env.EMBEDDING_API_KEY || '';
+const EMBEDDING_API_BASE = process.env.EMBEDDING_API_BASE || 'https://api.openai.com/v1';
 
 async function getEmbedding(text: string): Promise<number[] | null> {
-  if (!LLM_API_KEY) return null;
+  if (!EMBEDDING_API_KEY) return null;
 
   try {
-    const res = await fetch(`${LLM_API_BASE}/embeddings`, {
+    const res = await fetch(`${EMBEDDING_API_BASE}/embeddings`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${LLM_API_KEY}`,
+        'Authorization': `Bearer ${EMBEDDING_API_KEY}`,
       },
       body: JSON.stringify({
         model: 'text-embedding-3-small',

@@ -1,8 +1,8 @@
 import { cleanStructuredDigest, type StructuredDigest } from '../digest-clean';
 
 const API_KEY = process.env.LLM_API_KEY || '';
-const API_BASE = process.env.LLM_API_BASE || 'https://api.openai.com/v1';
-const MODEL = process.env.LLM_MODEL || 'gpt-4o-mini';
+const API_BASE = process.env.LLM_API_BASE || 'https://api.minimaxi.com/v1';
+const MODEL = process.env.LLM_MODEL || 'MiniMax-M3';
 
 const ALLOW_MOCK_MODE = process.env.NODE_ENV !== 'production' || process.env.LLM_ALLOW_MOCK === 'true';
 const MOCK_MODE = !API_KEY && ALLOW_MOCK_MODE;
