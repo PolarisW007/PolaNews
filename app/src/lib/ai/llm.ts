@@ -2,7 +2,7 @@ import { cleanStructuredDigest, type StructuredDigest } from '../digest-clean';
 
 const API_KEY = process.env.LLM_API_KEY || '';
 const API_BASE = process.env.LLM_API_BASE || 'https://api.minimaxi.com/v1';
-const MODEL = process.env.LLM_MODEL || 'MiniMax-M3';
+const MODEL = process.env.LLM_MODEL || 'MiniMax-M3.1-Flash';
 
 const ALLOW_MOCK_MODE = process.env.NODE_ENV !== 'production' || process.env.LLM_ALLOW_MOCK === 'true';
 const MOCK_MODE = !API_KEY && ALLOW_MOCK_MODE;
@@ -53,6 +53,7 @@ export async function callLLM(
       messages,
       temperature: 0.3,
       max_tokens: 4000,
+      ...(MODEL === 'MiniMax-M3.1-Flash' ? { reasoning_effort: 'low' } : {}),
     }),
     signal: controller.signal,
   });

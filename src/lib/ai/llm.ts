@@ -1,6 +1,6 @@
 const API_KEY = process.env.LLM_API_KEY || '';
 const API_BASE = process.env.LLM_API_BASE || 'https://api.minimaxi.com/v1';
-const MODEL = process.env.LLM_MODEL || 'MiniMax-M3';
+const MODEL = process.env.LLM_MODEL || 'MiniMax-M3.1-Flash';
 
 const MOCK_MODE = !API_KEY;
 
@@ -42,6 +42,7 @@ export async function callLLM(
       model: MODEL,
       messages,
       temperature: 0.3,
+      ...(MODEL === 'MiniMax-M3.1-Flash' ? { reasoning_effort: 'low', max_tokens: 4000 } : {}),
     }),
   });
 
