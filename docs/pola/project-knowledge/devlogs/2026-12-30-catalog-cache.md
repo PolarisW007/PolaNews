@@ -56,7 +56,7 @@ Model: zai-coding-cn/glm-5.4（Pi 直连智谱 GLM，未切换模型）
 
 - 工作树：`/Users/wangchang/orca/workspaces/PolaNews/catalog-cache`，分支 `PolarisW007/catalog-cache`，基于 `origin/main` dd6a399。
 - 主工作树（`/Users/wangchang/Desktop/WSYCursorCode/PolaNews`）及其未提交改动未被触碰。
-- Commit：见本文件末尾 "Commit" 一节（本地提交，未 push、未开 PR）。
+- Commit：`ebc55c4 feat(catalog): add ebook catalog read API with Redis stale-if-error cache, ETag/304 and CI`（本地提交，未 push、未开 PR；哈希记录提交为紧随其后的 docs 提交）。
 
 ## Release and Rollback
 
