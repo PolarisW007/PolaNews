@@ -15,8 +15,9 @@ export interface CatalogSummary {
   /** ISO 8601 */
   updatedAt: string;
   /**
-   * 不透明的版本标记：条目内容只要有变化就必须变化。
-   * 用于生成强 ETag；为空时回退为 updatedAt，再回退为响应体 sha1。
+   * 不透明的版本标记：条目内容只要有变化就必须变化，是 provider 契约的一部分。
+   * 仅供日志/调试以及数据源侧比较（例如列表 version 由条目 version 汇总）；
+   * ETag 一律由序列化后的响应体 sha1 生成，不使用它。
    */
   version: string;
 }

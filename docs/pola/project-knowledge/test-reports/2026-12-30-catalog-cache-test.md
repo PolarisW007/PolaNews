@@ -43,6 +43,8 @@ docker stop redis → GET              → 200  x-cache: bypass  time_total=0.50
 docker start redis → 第 5 次请求起   → x-cache: hit（无进程重启、无人工干预）
 ```
 
+注：上面 `max-age=57` / `max-age=58` 比按 `sleep 2` / `sleep 1` 直算的 58 / 59 少 1，是因为实际经过的时间 = sleep + curl 进程与请求开销（约 2.3s / 1.3s），再按 `floor(TTL − 年龄)` 向下取整；公式本身由假时钟用例精确验证（A4：59s → 1、59.9s → 0；A11：10s → 50；详情：1s → 59）。
+
 （`next start` 需要 Postgres 才能加载 instrumentation，冒烟时临时起了 `postgres:16-alpine` 容器，已删除；`next build` 本身不需要 Postgres。）
 
 ## 验收 ID ↔ 测试用例

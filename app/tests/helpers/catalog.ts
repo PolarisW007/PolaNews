@@ -7,7 +7,7 @@ import {
 } from '@/lib/catalog/cache';
 import { createRepresentation, type CatalogRepresentation } from '@/lib/catalog/representation';
 
-/** 所有时间相关用例的基准时刻（UTC），配合 vi.setSystemTime使用。 */
+/** 所有时间相关用例的基准时刻（UTC），配合 vi.setSystemTime 使用。 */
 export const T0 = Date.UTC(2026, 0, 5, 8, 0, 0);
 
 /** 只伪造定时器与 Date，保留 setImmediate / nextTick，保证 ioredis 的真实网络 I/O 正常进行。 */
@@ -96,6 +96,6 @@ export function createSourceControl(initial: CatalogRepresentation | null): Sour
   return control;
 }
 
-export function rep(data: unknown, meta: { version?: string; updatedAt?: string } = {}): CatalogRepresentation {
+export function rep(data: unknown, meta: { version?: string } = {}): CatalogRepresentation {
   return createRepresentation(data, meta);
 }

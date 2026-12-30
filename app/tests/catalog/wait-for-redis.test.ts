@@ -23,6 +23,12 @@ describe('REDIS_URL 输出屏蔽', () => {
     expect(maskRedisUrl('rediss://user:p%40ss@host:6379/0?tls=true')).toBe('rediss://user:***@host:6379/0?tls=true');
   });
 
+  it('maskRedisUrl 对 IPv6 主机同样只屏蔽密码，主机与端口保留', () => {
+    expect(maskRedisUrl('redis://:secret@[::1]:6379')).toBe('redis://:***@[::1]:6379');
+    expect(maskRedisUrl('redis://user:secret@[2001:db8::1]:6379/0')).toBe('redis://user:***@[2001:db8::1]:6379/0');
+    expect(maskRedisUrl('redis://[::1]:6379')).toBe('redis://[::1]:6379');
+  });
+
   it('wait-for-redis 成功输出与失败输出都不包含密码', async () => {
     const ok = await runScript({ REDIS_URL, REDIS_WAIT_TIMEOUT_MS: '10000' });
     expect(ok.code).toBe(0);

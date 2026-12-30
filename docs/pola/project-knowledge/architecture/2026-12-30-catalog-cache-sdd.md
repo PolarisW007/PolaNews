@@ -37,7 +37,7 @@ Branch: `PolarisW007/catalog-cache`（基于 `origin/main` dd6a399，未 push、
 | Module | Change | Reason | Risk |
 | --- | --- | --- | --- |
 | `app/src/lib/catalog/types.ts` | 新增 `CatalogProvider`（list / getById）与领域类型 | 数据源可替换 | Low |
-| `app/src/lib/catalog/provider.ts` | 新增 `InMemoryCatalogProvider`（样例数据）、列表/条目 version 计算 | 未接库也能运行；version 驱动 ETag | Low |
+| `app/src/lib/catalog/provider.ts` | 新增 `InMemoryCatalogProvider`（样例数据）、列表/条目 version 计算 | 未接库也能运行；version 是 provider 契约里的版本标记，仅供日志/调试与数据源侧比较，ETag 一律由序列化后的响应体 sha1 生成 | Low |
 | `app/src/lib/catalog/etag.ts` | 强 ETag = 对实际响应字节做 sha1（provider version 只作调试信息）、`If-None-Match` 弱比较 | T3 + 审查修复 | Low |
 | `app/src/lib/catalog/representation.ts` | 可缓存的表示（body + etag），保证 ETag 与字节一致 | 命中/陈旧路径复用同一 ETag | Low |
 | `app/src/lib/catalog/cache.ts` | `CatalogCache.read()`：hit / miss / stale / bypass / error；超时、熔断、结构化日志 | T2 | Medium（超时与熔断参数需观察） |
@@ -102,7 +102,7 @@ getCatalogRuntime() / configureCatalogRuntime(overrides)   // 接入数据库 pr
 
 ## 7.1 ETag 与 Cache-Control
 
-- 强 ETag = `sha1(实际响应体字节)`。provider 的 `version` / `updatedAt` 只作为 `sourceVersion` 记录在缓存条目与陈旧日志里，不参与 ETag：响应信封或默认值变化时字节会变而 version 不一定变，强 ETag 的契约是"字节变了 ETag 必须变"。
+- 强 ETag = `sha1(实际响应体字节)`。provider 的 `version` 只作为 `sourceVersion` 记录在缓存条目与陈旧日志里，不参与 ETag；`updatedAt` 是响应体字段，随字节一起参与哈希，不再单独使用：响应信封或默认值变化时字节会变而 version 不一定变，强 ETag 的契约是"字节变了 ETag 必须变"。
 - `Cache-Control`：刚写回 `public, max-age=<TTL>`；命中 `public, max-age=<floor(TTL − 年龄)>`（最小 0）；陈旧回退（含 304）`no-cache`（可存但每次必须 revalidate，客户端因此能带旧 ETag 发条件请求）；404 / 503 `no-store`。
 
 ## 8. Error Handling

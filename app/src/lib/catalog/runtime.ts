@@ -43,7 +43,7 @@ export async function listCatalog(req: Request): Promise<Response> {
   const { cache, provider } = getCatalogRuntime();
   const result = await cache.read(CATALOG_LIST_CACHE_NAME, async () => {
     const page = await provider.list();
-    return createRepresentation(page, { version: page.version, updatedAt: page.updatedAt });
+    return createRepresentation(page, { version: page.version });
   });
   return respondCatalog(result, req.headers.get('if-none-match'));
 }
@@ -56,7 +56,7 @@ export async function getCatalogItem(req: Request, id: string): Promise<Response
   const { cache, provider } = getCatalogRuntime();
   const result = await cache.read(`${CATALOG_ITEM_CACHE_PREFIX}${id}`, async () => {
     const item = await provider.getById(id);
-    return item ? createRepresentation(item, { version: item.version, updatedAt: item.updatedAt }) : null;
+    return item ? createRepresentation(item, { version: item.version }) : null;
   });
   return respondCatalog(result, req.headers.get('if-none-match'));
 }

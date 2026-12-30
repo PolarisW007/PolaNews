@@ -61,7 +61,8 @@ Model: zai-coding-cn/glm-5.4（Pi 直连智谱 GLM，未切换模型）
   - `ebc55c4 feat(catalog): add ebook catalog read API with Redis stale-if-error cache, ETag/304 and CI`
   - `fa7302b docs: record catalog cache commit hash`
   - `455a8db fix(catalog): address review nits on ETag, stale age, Cache-Control, CI and logging`（审查修复）
-  - 哈希记录提交：紧随其后的 docs 提交。
+  - `e07c9a4 docs: record catalog cache review fixes (455a8db) and rerun evidence`
+  - 复审确认后的零风险清理提交：`chore(catalog): align comments and docs with body-hash ETag, drop dead updatedAt meta`（哈希见 git log）。
 
 ## Release and Rollback
 
@@ -99,5 +100,18 @@ Model: zai-coding-cn/glm-5.4（Pi 直连智谱 GLM，未切换模型）
 - `REDIS_URL=redis://localhost:6390 npx -y -p node@22.22.2 npm --prefix app run build` → ✓ Compiled successfully，路由表含 `/api/catalog`、`/api/catalog/[id]`。
 - 全量 `npm --prefix app run lint` → 仍为 11 errors / 19 warnings，与 main 基线一致（catalog/tests 目录 0 个）。
 - `REDIS_URL=redis://127.0.0.1:1 npm test` → exit 1（Redis 不可用不 skip）。
-- `next start` 冒烟：ETag = `shasum` 响应体；miss `max-age=60`，2s 后 hit `max-age=57`，304 同；Redis 停止 → bypass 0.505s，恢复 → hit。
+- `next start` 冒烟：ETag = `shasum` 响应体；miss `max-age=60`，约 2.3s（`sleep 2` + curl 开销）后 hit `max-age=57`，304 同；Redis 停止 → bypass 0.505s，恢复 → hit。
 - 详见 `test-reports/2026-12-30-catalog-cache-test.md`。
+
+## Cleanup Round（2026-12-30，复审确认 10 项修复真实关闭后）
+
+| # | 清理 | 修改文件 |
+| --- | --- | --- |
+| 1 | `types.ts` 注释改为：version/updatedAt 是 provider 契约里的版本标记，仅供日志/调试与数据源侧比较，ETag 一律由序列化后的响应体 sha1 生成 | `app/src/lib/catalog/types.ts` |
+| 2 | SDD §4 provider 行口径与实现一致 | `architecture/2026-12-30-catalog-cache-sdd.md`（§7.1 一并改为只有 version 记录为 sourceVersion） |
+| 3 | 删除死字段 `RepresentationMeta.updatedAt`，同步调用点与测试辅助 | `app/src/lib/catalog/representation.ts`、`runtime.ts`、`app/tests/helpers/catalog.ts` |
+| 4 | 补回丢失的空格 | `app/tests/helpers/catalog.ts` |
+| 5 | `maskRedisUrl` 补 IPv6 用例（`redis://:secret@[::1]:6379`、`redis://user:secret@[2001:db8::1]:6379/0`） | `app/tests/catalog/wait-for-redis.test.ts` |
+| 6 | 测试报告冒烟 max-age=57/58 与公式值差 1 的原因说明（sleep + curl 开销后向下取整） | `test-reports/2026-12-30-catalog-cache-test.md`、本 devlog 冒烟一行 |
+
+重跑证据：`npm --prefix app test` 6 文件 43 用例通过（+1 IPv6 用例，连续 3 次一致）；`typecheck` 通过；scoped eslint（含 `scripts/*.mjs`）0 问题；全量 lint 仍为 11 个历史错误；`npm --prefix app run build` 通过。

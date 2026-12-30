@@ -12,9 +12,9 @@ export interface CatalogRepresentation {
   sourceVersion?: string;
 }
 
+/** provider 给出的版本标记，只用于日志/调试，不参与 ETag（ETag 一律由序列化后的响应体 sha1 生成）。 */
 export interface RepresentationMeta {
   version?: string | null;
-  updatedAt?: string | null;
 }
 
 /** 把 provider 数据包装成 `{ success, data }` 响应体并按字节计算强 ETag。 */
