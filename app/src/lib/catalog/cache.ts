@@ -4,9 +4,10 @@
  * 行为约定：
  * - 命中且未过期：直接返回，X-Cache: hit，不调数据源。
  * - 已过期：数据源在超时内成功则写回 Redis 并返回 X-Cache: miss。
- * - 已过期且数据源失败/超时：陈旧年龄 ≤ maxStale 时返回旧值（X-Cache: stale），
+ * - 已过期且数据源失败/超时：按回退那一刻的陈旧年龄判断，≤ maxStale 时返回旧值（X-Cache: stale），
  *   不写回、不延长 TTL；超过 maxStale 返回 503。
  * - Redis 不可用：直连数据源（X-Cache: bypass），不写回；绝不向上抛未捕获异常。
+ * - 日志实现自身抛错也不会让 read() reject。
  *
  * 复用 queue/redis.ts 的客户端时要注意：该客户端 maxRetriesPerRequest 为 null（BullMQ 需要），
  * Redis 断连期间命令会一直离线排队而不会 reject，所以这里对所有 Redis 操作都加了显式超时，
@@ -77,6 +78,8 @@ export interface CatalogCacheEntry {
   storedAt: number;
   /** 写入时生效的新鲜期（ms） */
   ttlMs: number;
+  /** provider 版本标记，仅用于日志/调试，不参与 ETag */
+  version?: string;
 }
 
 export type CatalogReadResult =
@@ -102,6 +105,14 @@ export interface CacheLogRecord {
 }
 
 export type CacheLogger = (record: CacheLogRecord) => void;
+
+/** emit() 的入参：不含 time，time 由缓存层统一补上。不用 Omit，避免索引签名吞掉具名字段。 */
+export interface CacheLogDetails {
+  level: 'warn' | 'error';
+  event: string;
+  key: string;
+  [field: string]: unknown;
+}
 
 export function defaultCacheLogger(record: CacheLogRecord): void {
   const line = JSON.stringify(record);
@@ -232,27 +243,30 @@ export class CatalogCache {
       if (fresh !== null) await this.writeEntry(key, fresh);
       return { kind: 'miss', representation: fresh, ttlMs };
     } catch (err) {
-      const staleAgeMs = ageMs - entry.ttlMs;
+      // 数据源最长可能拖到超时，必须在决定回退的这一刻重新取时间计算陈旧年龄
+      const ageAtFallbackMs = Math.max(0, this.now() - entry.storedAt);
+      const staleAgeMs = ageAtFallbackMs - entry.ttlMs;
       if (staleAgeMs <= this.options.maxStaleMs) {
-        this.log({
-          time: this.isoNow(),
+        this.emit({
           level: 'warn',
           event: 'catalog.cache.stale',
           key,
           staleAgeMs,
           maxStaleMs: this.options.maxStaleMs,
-          ageMs,
+          ageMs: ageAtFallbackMs,
+          sourceDurationMs: ageAtFallbackMs - ageMs,
+          version: entry.version,
           error: describeError(err),
         });
-        return { kind: 'stale', representation: toRepresentation(entry), ageMs, staleAgeMs, ttlMs: entry.ttlMs };
+        return { kind: 'stale', representation: toRepresentation(entry), ageMs: ageAtFallbackMs, staleAgeMs, ttlMs: entry.ttlMs };
       }
-      this.log({
-        time: this.isoNow(),
+      this.emit({
         level: 'error',
         event: 'catalog.cache.stale_rejected',
         key,
         staleAgeMs,
         maxStaleMs: this.options.maxStaleMs,
+        sourceDurationMs: ageAtFallbackMs - ageMs,
         error: describeError(err),
       });
       return { kind: 'error', reason: 'stale-too-old', ttlMs };
@@ -271,8 +285,7 @@ export class CatalogCache {
       if (fresh !== null && kind === 'miss') await this.writeEntry(key, fresh);
       return bypassReason ? { kind, representation: fresh, ttlMs, bypassReason } : { kind, representation: fresh, ttlMs };
     } catch (err) {
-      this.log({
-        time: this.isoNow(),
+      this.emit({
         level: 'error',
         event: 'catalog.cache.source_failed',
         key,
@@ -316,6 +329,7 @@ export class CatalogCache {
       etag: representation.etag,
       storedAt: this.now(),
       ttlMs: this.options.ttlMs,
+      version: representation.sourceVersion,
     };
     const seconds = Math.max(1, Math.ceil((this.options.ttlMs + this.options.maxStaleMs) / 1000));
     try {
@@ -335,8 +349,7 @@ export class CatalogCache {
     const alreadyDown = this.isRedisCoolingDown();
     this.redisDownUntil = this.now() + this.options.redisCooldownMs;
     if (!alreadyDown) {
-      this.log({
-        time: this.isoNow(),
+      this.emit({
         level: 'warn',
         event: 'catalog.cache.redis_unavailable',
         key,
@@ -346,8 +359,14 @@ export class CatalogCache {
     }
   }
 
-  private isoNow(): string {
-    return new Date(this.now()).toISOString();
+  /** 日志实现自身抛错也不能让读路径 reject，所以这里兜住。 */
+  private emit(details: CacheLogDetails): void {
+    try {
+      const record: CacheLogRecord = { time: new Date(this.now()).toISOString(), ...details };
+      this.log(record);
+    } catch {
+      /* ignore logger failures */
+    }
   }
 }
 

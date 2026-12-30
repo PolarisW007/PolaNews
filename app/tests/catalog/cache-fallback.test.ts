@@ -3,15 +3,7 @@ import Redis from 'ioredis';
 import { CatalogCache, type CacheLogRecord, type CatalogCacheEntry, type CatalogCacheOptions } from '@/lib/catalog/cache';
 import { respondCatalog } from '@/lib/catalog/respond';
 import type { CatalogRepresentation } from '@/lib/catalog/representation';
-import {
-  createTcpProxy,
-  createTestClient,
-  deleteKeysWithPrefix,
-  getClosedPort,
-  parseRedisUrl,
-  REDIS_URL,
-  uniquePrefix,
-} from '../helpers/redis';
+import { createTcpProxy, createTestClient, deleteKeysWithPrefix, parseRedisUrl, REDIS_URL, uniquePrefix } from '../helpers/redis';
 import { baseOptions, collectLogs, createSourceControl, rep, T0, useFakeClock } from '../helpers/catalog';
 
 const prefix = uniquePrefix();
@@ -41,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -60,11 +53,20 @@ async function readStored(cache: CatalogCache, name: string): Promise<CatalogCac
   return JSON.parse(raw) as CatalogCacheEntry;
 }
 
+/** 与 queue/redis.ts 相同的客户端选项：maxRetriesPerRequest: null，断连时命令一直排队而不 reject。 */
+function productionLikeClient(options: { host: string; port: number; username?: string; password?: string; db?: number }) {
+  const instance = new Redis({ ...options, lazyConnect: true, maxRetriesPerRequest: null });
+  instance.on('error', () => {
+    /* 连接错误是预期内的 */
+  });
+  return instance;
+}
+
 const REP_A: CatalogRepresentation = rep({ items: [{ id: 'a', title: '第一版' }] }, { version: 'v1' });
 const REP_B: CatalogRepresentation = rep({ items: [{ id: 'a', title: '第二版' }, { id: 'b', title: '新增' }] }, { version: 'v2' });
 
 describe('目录缓存回退（真实 Redis）', () => {
-  it('A4 命中未过期 → 直接返回缓存值，数据源未被调用', async () => {
+  it('A4 命中未过期 → 直接返回缓存值，数据源未被调用；max-age 为剩余新鲜期', async () => {
     const name = 'a4';
     const cache = newCache();
     const source = createSourceControl(REP_A);
@@ -86,9 +88,16 @@ describe('目录缓存回退（真实 Redis）', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Cache')).toBe('hit');
     expect(res.headers.get('ETag')).toBe(REP_A.etag);
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
+    // 剩余新鲜期 = 60s − 59s
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=1');
     expect(res.headers.get('Warning')).toBeNull();
     expect(await res.text()).toBe(REP_A.body);
+
+    // 最后一秒内命中：向下取整为 0，而不是再给一个完整的 TTL
+    vi.setSystemTime(T0 + 59_900);
+    const lateHit = await cache.read(name, source.fn);
+    expect(respondCatalog(lateHit, null).headers.get('Cache-Control')).toBe('public, max-age=0');
+    expect(source.calls).toBe(0);
   });
 
   it('A5 过期 + 数据源正常 → 新内容、写回 Redis、X-Cache: miss', async () => {
@@ -111,6 +120,7 @@ describe('目录缓存回退（真实 Redis）', () => {
     expect(stored.body).toBe(REP_B.body);
     expect(stored.etag).toBe(REP_B.etag);
     expect(stored.storedAt).toBe(T0 + 60_001);
+    expect(stored.version).toBe('v2');
     // Redis 侧 TTL = TTL + max-stale，让旧值能活到回退窗口结束
     const ttl = await client.ttl(cache.key(name));
     expect(ttl).toBeGreaterThan(3_600);
@@ -120,12 +130,14 @@ describe('目录缓存回退（真实 Redis）', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Cache')).toBe('miss');
     expect(res.headers.get('ETag')).toBe(REP_B.etag);
+    // 刚写回的新值：max-age = 完整 TTL
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
 
     // 之后的请求命中新值，且不再调数据源
     const hit = await cache.read(name, source.fn);
     expect(hit.kind).toBe('hit');
     expect(source.calls).toBe(1);
+    expect(respondCatalog(hit, null).headers.get('Cache-Control')).toBe('public, max-age=60');
   });
 
   it('A6 过期 + 数据源超时 + 陈旧年龄 ≤ max-stale → 200 旧值 + X-Cache: stale + Warning: 110，耗时 ≤ 超时 + 50ms，日志 1 条', async () => {
@@ -138,29 +150,42 @@ describe('目录缓存回退（真实 Redis）', () => {
     vi.setSystemTime(T0 + 60_001);
     source.mode = 'hang';
     const invoked = source.invoked();
-    const pending = cache.read(name, source.fn);
+    let settled = false;
+    const pending = cache.read(name, source.fn).then((value) => {
+      settled = true;
+      return value;
+    });
     await invoked;
-    const startedAt = Date.now();
     const realStartedAt = performance.now();
-    await vi.advanceTimersByTimeAsync(3_000);
+
+    // 超时前不回退：数据源仍可能成功
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(settled).toBe(false);
+    expect(source.calls).toBe(1);
+
+    // 恰好在超时点（3000ms）回退；假时钟推进 3000ms，真实耗时远小于 3s（没有 sleep）
+    await vi.advanceTimersByTimeAsync(1);
     const result = await pending;
 
-    // 假时钟推进到超时点即返回；真实耗时远小于 3s，说明没有 sleep
-    expect(Date.now() - startedAt).toBe(3_000);
-    expect(Date.now() - startedAt).toBeLessThanOrEqual(3_000 + 50);
+    expect(settled).toBe(true);
+    expect(Date.now() - (T0 + 60_001)).toBe(3_000);
+    expect(Date.now() - (T0 + 60_001)).toBeLessThanOrEqual(3_000 + 50);
     expect(performance.now() - realStartedAt).toBeLessThan(3_000);
+
     expect(result.kind).toBe('stale');
     if (result.kind !== 'stale') throw new Error('unreachable');
     expect(result.representation.body).toBe(REP_A.body);
     expect(result.representation.etag).toBe(REP_A.etag);
-    expect(result.staleAgeMs).toBe(1);
+    // 陈旧年龄按回退那一刻重新计算：请求时 1ms + 数据源耗时 3000ms
+    expect(result.staleAgeMs).toBe(3_001);
+    expect(result.ageMs).toBe(63_001);
     expect(source.calls).toBe(1);
 
     const res = respondCatalog(result, null);
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Cache')).toBe('stale');
     expect(res.headers.get('Warning')).toMatch(/^110 /);
-    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(res.headers.get('Cache-Control')).toBe('no-cache');
     expect(res.headers.get('ETag')).toBe(REP_A.etag);
     expect(await res.text()).toBe(REP_A.body);
 
@@ -169,10 +194,12 @@ describe('目录缓存回退（真实 Redis）', () => {
     expect(staleLogs).toHaveLength(1);
     expect(staleLogs[0].level).toBe('warn');
     expect(staleLogs[0].key).toBe(cache.key(name));
-    expect(staleLogs[0].staleAgeMs).toBe(1);
+    expect(staleLogs[0].staleAgeMs).toBe(3_001);
+    expect(staleLogs[0].sourceDurationMs).toBe(3_000);
     expect(staleLogs[0].maxStaleMs).toBe(3_600_000);
+    expect(staleLogs[0].version).toBe('v1');
     expect(staleLogs[0].error).toMatchObject({ name: 'TimeoutError', message: 'source timed out after 3000ms' });
-    expect(JSON.parse(JSON.stringify(staleLogs[0])).time).toBe(new Date(T0 + 60_001 + 3_000).toISOString());
+    expect(staleLogs[0].time).toBe(new Date(T0 + 60_001 + 3_000).toISOString());
 
     // 陈旧路径不写回、不延长 TTL
     const stored = await readStored(cache, name);
@@ -191,11 +218,15 @@ describe('目录缓存回退（真实 Redis）', () => {
     const result = await cache.read(name, source.fn);
 
     expect(result.kind).toBe('stale');
+    if (result.kind !== 'stale') throw new Error('unreachable');
+    expect(result.staleAgeMs).toBe(1);
     const res = respondCatalog(result, null);
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Cache')).toBe('stale');
     expect(res.headers.get('Warning')).toMatch(/^110 /);
+    expect(res.headers.get('Cache-Control')).toBe('no-cache');
     expect(logs.filter((record) => record.event === 'catalog.cache.stale')).toHaveLength(1);
+    expect(logs[0].sourceDurationMs).toBe(0);
     expect(logs[0].error).toMatchObject({ message: 'database is down' });
   });
 
@@ -225,14 +256,85 @@ describe('目录缓存回退（真实 Redis）', () => {
     expect(logs.map((record) => record.event)).toEqual(['catalog.cache.stale_rejected']);
   });
 
+  it('A7 边界：请求时陈旧年龄 ≤ max-stale，数据源耗时后仍未超限 → 回退旧值，陈旧年龄按回退时刻计算', async () => {
+    const name = 'a7-in-window';
+    const cache = newCache({ ttlMs: 60_000, maxStaleMs: 600_000, sourceTimeoutMs: 10_000 });
+    const source = createSourceControl(REP_A);
+    await cache.read(name, source.fn);
+
+    // 请求时陈旧年龄 = 600s − 5s；数据源 3s 后才失败
+    const requestedAt = T0 + 60_000 + 600_000 - 5_000;
+    vi.setSystemTime(requestedAt);
+    source.mode = 'fail-after';
+    source.delayMs = 3_000;
+    const invoked = source.invoked();
+    const pending = cache.read(name, source.fn);
+    await invoked; // Redis 读取完成、数据源已开始计时后再推进假时钟
+    const result = await settleWith(pending, 3_000);
+
+    expect(result.kind).toBe('stale');
+    if (result.kind !== 'stale') throw new Error('unreachable');
+    expect(result.staleAgeMs).toBe(600_000 - 2_000);
+    expect(result.ageMs).toBe(60_000 + 600_000 - 2_000);
+    const res = respondCatalog(result, null);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Cache')).toBe('stale');
+    expect(res.headers.get('Warning')).toMatch(/^110 /);
+    expect(res.headers.get('Cache-Control')).toBe('no-cache');
+    expect(logs[0]).toMatchObject({ event: 'catalog.cache.stale', staleAgeMs: 598_000, sourceDurationMs: 3_000 });
+  });
+
+  it('A7 边界：请求时陈旧年龄 ≤ max-stale，但数据源耗时跨越了 max-stale 边界 → 503 而不是旧值', async () => {
+    const name = 'a7-cross-boundary';
+    const cache = newCache({ ttlMs: 60_000, maxStaleMs: 600_000, sourceTimeoutMs: 10_000 });
+    const source = createSourceControl(REP_A);
+    await cache.read(name, source.fn);
+
+    // 请求时陈旧年龄 = 600s − 1s；数据源 3s 后失败 → 回退那一刻已是 600s + 2s，超过 max-stale
+    vi.setSystemTime(T0 + 60_000 + 600_000 - 1_000);
+    source.mode = 'fail-after';
+    source.delayMs = 3_000;
+    const invoked = source.invoked();
+    const pending = cache.read(name, source.fn);
+    await invoked; // Redis 读取完成、数据源已开始计时后再推进假时钟
+    const result = await settleWith(pending, 3_000);
+
+    expect(result).toMatchObject({ kind: 'error', reason: 'stale-too-old' });
+    const res = respondCatalog(result, null);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(res.headers.get('X-Cache')).toBe('error');
+    expect(res.headers.get('Warning')).toBeNull();
+    expect(await res.text()).not.toContain(REP_A.body);
+    expect(logs.map((record) => record.event)).toEqual(['catalog.cache.stale_rejected']);
+    expect(logs[0]).toMatchObject({ staleAgeMs: 602_000, sourceDurationMs: 3_000 });
+  });
+
+  it('A7 边界：请求时陈旧年龄 ≤ max-stale，数据源一直挂到超时且超时后已超限 → 503', async () => {
+    const name = 'a7-hang-cross';
+    const cache = newCache({ ttlMs: 60_000, maxStaleMs: 600_000, sourceTimeoutMs: 3_000 });
+    const source = createSourceControl(REP_A);
+    await cache.read(name, source.fn);
+
+    vi.setSystemTime(T0 + 60_000 + 600_000 - 2_000);
+    source.mode = 'hang';
+    const invoked = source.invoked();
+    const pending = cache.read(name, source.fn);
+    await invoked;
+    const result = await settleWith(pending, 3_000);
+
+    expect(result).toMatchObject({ kind: 'error', reason: 'stale-too-old' });
+    expect(respondCatalog(result, null).status).toBe(503);
+  });
+
   it('A8 Redis 连接拒绝 → 直连数据源：成功 200 X-Cache: bypass / 失败 503', async () => {
     const name = 'a8';
-    const port = await getClosedPort();
-    // 与 queue/redis.ts 相同的选项：maxRetriesPerRequest: null，命令断连时会一直排队而不是 reject
-    const refused = new Redis(`redis://127.0.0.1:${port}`, { lazyConnect: true, maxRetriesPerRequest: null });
-    refused.on('error', () => {
-      /* 预期中的连接错误 */
-    });
+    // 端口由代理先独占再释放：不依赖"某个端口恰好没人在听"，释放后对它的连接会被拒绝
+    const proxy = createTcpProxy(parseRedisUrl(REDIS_URL));
+    const port = await proxy.listen(0);
+    await proxy.close();
+    // 从未连接成功过的客户端（lazyConnect，首条命令才发起连接），选项与 queue/redis.ts 一致
+    const refused = productionLikeClient({ host: '127.0.0.1', port });
     const getSpy = vi.spyOn(refused, 'get');
     const cache = newCache({ redisTimeoutMs: 200, redisCooldownMs: 1_000 }, refused);
     const source = createSourceControl(REP_A);
@@ -273,22 +375,18 @@ describe('目录缓存回退（真实 Redis）', () => {
   });
 
   it('A9 Redis 恢复后 → 自动回到 A5 路径（过期 → 数据源 → 写回 → miss → hit），无人工干预', async () => {
-    const name = 'a9';
     vi.useRealTimers();
+    const name = 'a9';
     const target = parseRedisUrl(REDIS_URL);
     const proxy = createTcpProxy(target);
-    const port = await getClosedPort();
-    const throughProxy = new Redis({
+    // 端口由代理独占（系统分配），整个用例都用它：先正常监听 → 关闭（拒绝连接）→ 同端口恢复
+    const port = await proxy.listen(0);
+    const throughProxy = productionLikeClient({
       host: '127.0.0.1',
       port,
-      lazyConnect: true,
-      maxRetriesPerRequest: null,
       username: target.username,
       password: target.password,
       db: target.db,
-    });
-    throughProxy.on('error', () => {
-      /* 宕机期间的连接错误是预期内的 */
     });
     let offset = 0;
     const cache = new CatalogCache({
@@ -300,7 +398,6 @@ describe('目录缓存回退（真实 Redis）', () => {
     const source = createSourceControl(REP_A);
 
     // 阶段 0：Redis 正常
-    await proxy.listen(port);
     expect((await cache.read(name, source.fn)).kind).toBe('miss');
     expect((await cache.read(name, source.fn)).kind).toBe('hit');
     expect(throughProxy.status).toBe('ready');
@@ -329,6 +426,7 @@ describe('目录缓存回退（真实 Redis）', () => {
     );
     if (recovered?.kind !== 'miss') throw new Error('unreachable');
     expect(recovered.representation?.body).toBe(REP_B.body);
+    expect(respondCatalog(recovered, null).headers.get('Cache-Control')).toBe('public, max-age=60');
 
     const raw = await throughProxy.get(cache.key(name));
     expect(raw).not.toBeNull();
@@ -356,5 +454,35 @@ describe('目录缓存回退（真实 Redis）', () => {
     expect(source.calls).toBe(1);
     expect((await readStored(cache, name)).body).toBe(REP_B.body);
     expect(logs).toEqual([]);
+  });
+
+  it('补充：logger 自身抛错不会让 read reject（stale / too-old / source-failed / redis-unavailable 四条路径）', async () => {
+    const exploding = (): void => {
+      throw new Error('logger exploded');
+    };
+    const cache = new CatalogCache({ options: baseOptions(`${prefix}logger:`), redis: () => client, now: () => Date.now(), log: exploding });
+    const source = createSourceControl(REP_A);
+    await cache.read('ok', source.fn);
+
+    vi.setSystemTime(T0 + 60_001);
+    source.mode = 'fail';
+    await expect(cache.read('ok', source.fn)).resolves.toMatchObject({ kind: 'stale' });
+
+    vi.setSystemTime(T0 + 60_000 + 3_600_000 + 1_000);
+    await expect(cache.read('ok', source.fn)).resolves.toMatchObject({ kind: 'error', reason: 'stale-too-old' });
+
+    await expect(cache.read('no-entry', source.fn)).resolves.toMatchObject({ kind: 'error', reason: 'source-unavailable' });
+
+    const brokenRedis = {
+      get: async () => {
+        throw new Error('redis down');
+      },
+      set: async () => {
+        throw new Error('redis down');
+      },
+    };
+    const cache2 = new CatalogCache({ options: baseOptions(`${prefix}logger2:`), redis: () => brokenRedis, now: () => Date.now(), log: exploding });
+    source.mode = 'ok';
+    await expect(cache2.read('c', source.fn)).resolves.toMatchObject({ kind: 'bypass', bypassReason: 'redis-unavailable' });
   });
 });

@@ -1,14 +1,5 @@
 import { createHash } from 'node:crypto';
 
-export interface ETagInput {
-  /** 表示的版本标记（provider 给出），优先级最高 */
-  version?: string | null;
-  /** 其次用更新时间 */
-  updatedAt?: string | null;
-  /** 兜底：对响应体做 sha1 */
-  body: string;
-}
-
 function sha1(input: string): string {
   return createHash('sha1').update(input).digest('hex');
 }
@@ -19,13 +10,12 @@ function unquoteWeak(tag: string): string {
 }
 
 /**
- * 生成强 ETag（不带 W/ 前缀）。
- * 优先使用 provider 的 version，其次 updatedAt，最后对响应体做 sha1。
- * 输出形如 "<40 位十六进制>"。
+ * 对最终序列化的响应体做 sha1，生成强 ETag（不带 W/ 前缀），输出形如 "<40 位十六进制>"。
+ *
+ * 强 ETag 的契约是"字节变了 ETag 必须变"，所以只认实际返回的字节；provider 的 version / updatedAt
+ * 不参与 ETag（响应信封或默认值变化时字节会变而 version 不一定变），它们只作为调试信息记录。
  */
-export function computeStrongETag({ version, updatedAt, body }: ETagInput): string {
-  if (version) return `"${sha1(`version:${version}`)}"`;
-  if (updatedAt) return `"${sha1(`updatedAt:${updatedAt}`)}"`;
+export function computeStrongETag(body: string): string {
   return `"${sha1(body)}"`;
 }
 

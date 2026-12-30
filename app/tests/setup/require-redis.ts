@@ -1,4 +1,5 @@
 import Redis from 'ioredis';
+import { maskRedisUrl } from '../../scripts/redis-url.mjs';
 import { REDIS_URL } from '../helpers/redis';
 
 /**
@@ -13,7 +14,7 @@ export default async function setup(): Promise<void> {
     maxRetriesPerRequest: 1,
   });
   client.on('error', (err: Error) => {
-    lastError = err.message;
+    lastError = maskRedisUrl(err.message);
   });
   try {
     await client.connect();
@@ -23,12 +24,12 @@ export default async function setup(): Promise<void> {
     }
     const info = await client.info('server');
     const version = /redis_version:(\S+)/.exec(info)?.[1] ?? 'unknown';
-    console.log(`[vitest] Redis ready at ${maskUrl(REDIS_URL)} (server ${version})`);
+    console.log(`[vitest] Redis ready at ${maskRedisUrl(REDIS_URL)} (server ${version})`);
   } catch (err) {
-    const message = lastError || (err instanceof Error ? err.message : String(err));
+    const message = lastError || (err instanceof Error ? maskRedisUrl(err.message) : String(err));
     throw new Error(
       [
-        `Redis is required to run the test suite but is not reachable at ${maskUrl(REDIS_URL)}: ${message}`,
+        `Redis is required to run the test suite but is not reachable at ${maskRedisUrl(REDIS_URL)}: ${message}`,
         'Start one with the same image as CI, e.g.:',
         '  docker run -d --name polanews-redis-test -p 6379:6379 redis:7-alpine',
         'or point REDIS_URL at a running instance.',
@@ -37,8 +38,4 @@ export default async function setup(): Promise<void> {
   } finally {
     client.disconnect();
   }
-}
-
-function maskUrl(url: string): string {
-  return url.replace(/\/\/[^@/]*@/, '//***@');
 }

@@ -94,7 +94,7 @@ npm run lint        # eslint（全量；历史错误见下文）
 docker rm -f polanews-redis-test
 ```
 
-CI（`.github/workflows/ci.yml`）：push / pull_request 到 `main` 时，在 job 级 `services.redis`（`redis:7-alpine`，health-cmd `redis-cli ping`）上依次执行安装依赖 → lint → 类型检查 → 等待 Redis 就绪 → `vitest run`。全量 lint 目前因 `app/src/app/**/page.tsx` 的历史错误设为非阻塞，目录模块与测试目录的 lint 是阻塞的。
+CI（`.github/workflows/ci.yml`）：push / pull_request 到 `main` 时，在 job 级 `services.redis`（`redis:7-alpine`，health-cmd `redis-cli ping`）上依次执行安装依赖 → lint → 类型检查 → 等待 Redis 就绪 → `vitest run` → `next build`（`permissions: contents: read`）。全量 lint 目前因 `app/src/app/**/page.tsx` 的历史错误设为非阻塞，目录模块与测试目录的 lint 是阻塞的。
 
 详细说明（含目录接口缓存的环境变量）见 [app/README.md](app/README.md#测试与-ci)。
 

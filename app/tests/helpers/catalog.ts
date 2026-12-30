@@ -7,7 +7,7 @@ import {
 } from '@/lib/catalog/cache';
 import { createRepresentation, type CatalogRepresentation } from '@/lib/catalog/representation';
 
-/** 所有时间相关用例的基准时刻（UTC），配合 vi.setSystemTime 使用。 */
+/** 所有时间相关用例的基准时刻（UTC），配合 vi.setSystemTime使用。 */
 export const T0 = Date.UTC(2026, 0, 5, 8, 0, 0);
 
 /** 只伪造定时器与 Date，保留 setImmediate / nextTick，保证 ioredis 的真实网络 I/O 正常进行。 */
@@ -37,12 +37,14 @@ export function collectLogs(): { logs: CacheLogRecord[]; log: CacheLogger } {
   return { logs, log: (record) => logs.push(record) };
 }
 
-export type SourceMode = 'ok' | 'fail' | 'hang';
+export type SourceMode = 'ok' | 'fail' | 'hang' | 'fail-after';
 
-/** 可控的数据源替身：记录调用次数，可切换成功 / 抛错 / 永不返回。 */
+/** 可控的数据源替身：记录调用次数，可切换成功 / 抛错 / 永不返回 / 延时后抛错。 */
 export interface SourceControl {
   readonly calls: number;
   mode: SourceMode;
+  /** mode = 'fail-after' 时，数据源耗时这么久之后才抛错 */
+  delayMs: number;
   value: CatalogRepresentation | null;
   error: Error;
   fn: () => Promise<CatalogRepresentation | null>;
@@ -59,6 +61,7 @@ export function createSourceControl(initial: CatalogRepresentation | null): Sour
       return calls;
     },
     mode: 'ok',
+    delayMs: 0,
     value: initial,
     error: new Error('database is down'),
     invoked() {
@@ -81,6 +84,11 @@ export function createSourceControl(initial: CatalogRepresentation | null): Sour
       }
       if (control.mode === 'fail') {
         throw control.error;
+      }
+      if (control.mode === 'fail-after') {
+        await new Promise<void>((_, reject) => {
+          setTimeout(() => reject(control.error), control.delayMs);
+        });
       }
       return control.value;
     },

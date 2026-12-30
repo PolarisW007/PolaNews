@@ -12,9 +12,13 @@ export const CATALOG_ERROR_BODY = {
 export const CATALOG_NOT_FOUND_BODY = { success: false, code: 'CATALOG_NOT_FOUND', error: '目录不存在' };
 
 const NO_STORE = 'no-store';
+/** 陈旧回退：可存但每次必须向源站 revalidate，让客户端能带旧表示的 ETag 发条件请求 */
+const NO_CACHE = 'no-cache';
 
-function cacheControlFor(ttlMs: number): string {
-  return `public, max-age=${Math.max(1, Math.round(ttlMs / 1000))}`;
+/** max-age = 剩余新鲜期（TTL − 年龄），向下取整，最小 0。 */
+function cacheControlFor(ttlMs: number, ageMs = 0): string {
+  const remainingSeconds = Math.max(0, Math.floor((ttlMs - ageMs) / 1000));
+  return `public, max-age=${remainingSeconds}`;
 }
 
 function json(body: unknown, status: number, headers: Record<string, string>): Response {
@@ -31,7 +35,8 @@ export function catalogNotFoundResponse(): Response {
 
 /**
  * 把缓存层的读取结果转换成 HTTP 响应：
- * - 200：带强 ETag、Cache-Control、X-Cache；陈旧回退额外带 Warning: 110 且 Cache-Control: no-store。
+ * - 200：带强 ETag、Cache-Control、X-Cache；陈旧回退额外带 Warning: 110 且 Cache-Control: no-cache，
+ *   命中时 max-age 为剩余新鲜期（TTL − 年龄）。
  * - 304：请求的 If-None-Match 命中当前表示的 ETag（含列表与 `*`），空体，保留同样的 ETag / Cache-Control / X-Cache。
  * - 404：数据源返回 null，不缓存。
  * - 503：数据源不可用且无可用旧值，Cache-Control: no-store，响应体不含堆栈。
@@ -50,8 +55,8 @@ export function respondCatalog(result: CatalogReadResult, ifNoneMatch: string | 
   const headers = new Headers({
     'X-Cache': xCache,
     ETag: etag,
-    // 陈旧值已经过了新鲜期，不允许下游再缓存，让下一次请求能再次尝试刷新
-    'Cache-Control': result.kind === 'stale' ? NO_STORE : cacheControlFor(result.ttlMs),
+    // 陈旧值已经过了新鲜期：允许保存但每次都必须 revalidate，下一次请求会再次尝试刷新
+    'Cache-Control': result.kind === 'stale' ? NO_CACHE : cacheControlFor(result.ttlMs, result.kind === 'hit' ? result.ageMs : 0),
   });
   if (result.kind === 'stale') {
     headers.set('Warning', WARNING_STALE);

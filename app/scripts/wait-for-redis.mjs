@@ -4,11 +4,14 @@
  * 用于 CI 在 services.redis 启动后、跑测试之前显式确认；不依赖 runner 上是否安装 redis-cli。
  *
  * 环境变量：REDIS_URL（默认 redis://localhost:6379）、REDIS_WAIT_TIMEOUT_MS（默认 30000）。
+ * 输出中的 REDIS_URL 会屏蔽 userinfo，密码不会进 CI 日志。
  */
 import Redis from 'ioredis';
+import { maskRedisUrl } from './redis-url.mjs';
 
 const url = process.env.REDIS_URL || 'redis://localhost:6379';
 const timeoutMs = Number(process.env.REDIS_WAIT_TIMEOUT_MS || 30_000);
+const safeUrl = maskRedisUrl(url);
 
 const client = new Redis(url, {
   connectTimeout: 2_000,
@@ -26,17 +29,18 @@ while (Date.now() < deadline) {
   try {
     const pong = await client.ping();
     if (pong === 'PONG') {
-      console.log(`Redis ready at ${url}`);
+      console.log(`Redis ready at ${safeUrl}`);
       await client.quit();
       process.exit(0);
     }
     lastError = `unexpected PING reply: ${String(pong)}`;
   } catch (err) {
-    lastError = err instanceof Error ? err.message : String(err);
+    // ioredis 的错误信息可能带 URL，统一过一遍屏蔽
+    lastError = maskRedisUrl(err instanceof Error ? err.message : String(err));
   }
   await new Promise((resolve) => setTimeout(resolve, 500));
 }
 
-console.error(`Redis not ready at ${url} within ${timeoutMs}ms${lastError ? `: ${lastError}` : ''}`);
+console.error(`Redis not ready at ${safeUrl} within ${timeoutMs}ms${lastError ? `: ${lastError}` : ''}`);
 client.disconnect();
 process.exit(1);

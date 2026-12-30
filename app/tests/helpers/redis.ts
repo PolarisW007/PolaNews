@@ -35,28 +35,17 @@ export async function deleteKeysWithPrefix(client: Redis, prefix: string): Promi
   return deleted;
 }
 
-/** 先占用再释放一个端口，得到一个几乎肯定拒绝连接的端口。 */
-export async function getClosedPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close(() => (port ? resolve(port) : reject(new Error('no port'))));
-    });
-  });
-}
-
 export interface TcpProxy {
-  listen(port: number): Promise<void>;
+  /** 开始监听；传 0 由系统分配一个独占端口，返回实际端口 */
+  listen(port?: number): Promise<number>;
+  /** 停止监听并断开所有连接；之后对该端口的连接会被拒绝，直到再次 listen */
   close(): Promise<void>;
   readonly listening: boolean;
 }
 
 /**
- * 指向真实 Redis 的 TCP 代理：用于模拟"Redis 宕机后恢复"。
- * close() 会断开所有连接并停止监听（后续连接被拒绝），listen() 再次恢复。
+ * 指向真实 Redis 的 TCP 代理：用于模拟"Redis 宕机后恢复"与"连接被拒绝"。
+ * 端口由本代理先独占（listen(0) 取系统分配的端口），避免依赖"某个端口恰好没人在听"。
  */
 export function createTcpProxy(target: { host: string; port: number }): TcpProxy {
   const sockets = new Set<net.Socket>();
@@ -77,12 +66,13 @@ export function createTcpProxy(target: { host: string; port: number }): TcpProxy
     upstream.on('close', cleanup);
   });
   return {
-    listen(port) {
-      return new Promise((resolve, reject) => {
+    listen(port = 0) {
+      return new Promise<number>((resolve, reject) => {
         server.once('error', reject);
         server.listen(port, '127.0.0.1', () => {
           server.off('error', reject);
-          resolve();
+          const address = server.address();
+          resolve(typeof address === 'object' && address ? address.port : port);
         });
       });
     },

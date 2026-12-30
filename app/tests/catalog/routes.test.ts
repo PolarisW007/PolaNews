@@ -6,7 +6,7 @@ import { GET as itemRoute } from '@/app/api/catalog/[id]/route';
 import { CatalogCache, type CacheLogRecord, type CatalogCacheOptions } from '@/lib/catalog/cache';
 import { computeStrongETag } from '@/lib/catalog/etag';
 import { createSampleCatalogItems, InMemoryCatalogProvider } from '@/lib/catalog/provider';
-import { configureCatalogRuntime, resetCatalogRuntime } from '@/lib/catalog/runtime';
+import { configureCatalogRuntime, getCatalogRuntime, resetCatalogRuntime } from '@/lib/catalog/runtime';
 import type { CatalogProvider } from '@/lib/catalog/types';
 import { createTestClient, deleteKeysWithPrefix, uniquePrefix } from '../helpers/redis';
 import { baseOptions, collectLogs, T0, useFakeClock } from '../helpers/catalog';
@@ -38,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -84,14 +85,14 @@ describe('目录接口 ETag / 304（路由 + 真实 Redis）', () => {
     expect(res.headers.get('X-Cache')).toBe('miss');
     expect(res.headers.get('Warning')).toBeNull();
 
-    // ETag 优先来自 provider 的 version（列表 = 全部条目版本的摘要）
-    const page = await provider.list();
-    expect(etag).toBe(computeStrongETag({ version: page.version, body: '' }));
+    // ETag 是对实际响应字节做 sha1（与 provider 的 version 无关，version 只作调试信息）
+    const text = await res.text();
+    expect(etag).toBe(computeStrongETag(text));
 
-    const body = (await res.json()) as { success: boolean; data: { items: unknown[]; version: string } };
+    const body = JSON.parse(text) as { success: boolean; data: { items: unknown[]; version: string } };
     expect(body.success).toBe(true);
     expect(body.data.items).toHaveLength(provider.size);
-    expect(body.data.version).toBe(page.version);
+    expect(body.data.version).toBe((await provider.list()).version);
   });
 
   it('A11 带 A10 的 ETag → 304 空体，同 ETag，有 Cache-Control', async () => {
@@ -107,6 +108,12 @@ describe('目录接口 ETag / 304（路由 + 真实 Redis）', () => {
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
     expect(res.headers.get('X-Cache')).toBe('hit');
     expect(res.headers.get('Warning')).toBeNull();
+
+    // 命中时 max-age 是剩余新鲜期：10s 后的 304 只剩 50s
+    vi.setSystemTime(T0 + 10_000);
+    const later = await list({ 'If-None-Match': etag as string });
+    expect(later.status).toBe(304);
+    expect(later.headers.get('Cache-Control')).toBe('public, max-age=50');
   });
 
   it('A12 错误 ETag → 200 + 当前内容', async () => {
@@ -162,8 +169,9 @@ describe('目录接口 ETag / 304（路由 + 真实 Redis）', () => {
     expect(stale.status).toBe(200);
     expect(stale.headers.get('X-Cache')).toBe('stale');
     expect(stale.headers.get('Warning')).toMatch(/^110 /);
-    // 陈旧响应的 ETag 对应实际返回的旧表示
+    // 陈旧响应的 ETag 对应实际返回的旧表示；no-cache = 可存但每次必须 revalidate，客户端因此能带旧 ETag 发条件请求
     expect(stale.headers.get('ETag')).toBe(oldEtag);
+    expect(stale.headers.get('Cache-Control')).toBe('no-cache');
     expect(await stale.text()).toBe(oldBody);
 
     const notModified = await list({ 'If-None-Match': oldEtag as string });
@@ -172,7 +180,7 @@ describe('目录接口 ETag / 304（路由 + 真实 Redis）', () => {
     expect(await notModified.text()).toBe('');
     expect(notModified.headers.get('X-Cache')).toBe('stale');
     expect(notModified.headers.get('ETag')).toBe(oldEtag);
-    expect(notModified.headers.get('Cache-Control')).toBe('no-store');
+    expect(notModified.headers.get('Cache-Control')).toBe('no-cache');
     expect(notModified.headers.get('Warning')).toMatch(/^110 /);
     expect(logs.filter((record) => record.event === 'catalog.cache.stale')).toHaveLength(2);
   });
@@ -194,29 +202,31 @@ describe('目录接口 ETag / 304（路由 + 真实 Redis）', () => {
     expect((await list({ 'If-None-Match': `W/${etag}` })).status).toBe(304);
   });
 
-  it('详情接口：命中缓存、ETag 来自条目 version、未知 id 返回 404 且不缓存', async () => {
+  it('详情接口：命中缓存（max-age 为剩余新鲜期）、ETag 为响应体 sha1、未知 id 返回 404 且不缓存', async () => {
     install();
     const res = await item('hongloumeng');
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Cache')).toBe('miss');
     expect(res.headers.get('ETag')).toMatch(STRONG_ETAG);
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60');
-    const body = await res.json();
+    const text = await res.text();
+    const body = JSON.parse(text);
     expect(body.data).toMatchObject({ id: 'hongloumeng', title: '红楼梦' });
     expect(body.data.chapters.length).toBe(3);
-    const stored = await provider.getById('hongloumeng');
-    expect(res.headers.get('ETag')).toBe(computeStrongETag({ version: stored?.version, body: '' }));
+    expect(res.headers.get('ETag')).toBe(computeStrongETag(text));
 
     vi.setSystemTime(T0 + 1_000);
     const hit = await item('hongloumeng');
     expect(hit.headers.get('X-Cache')).toBe('hit');
     expect(hit.headers.get('ETag')).toBe(res.headers.get('ETag'));
+    expect(hit.headers.get('Cache-Control')).toBe('public, max-age=59');
 
     const missing = await item('does-not-exist');
     expect(missing.status).toBe(404);
     expect(missing.headers.get('Cache-Control')).toBe('no-store');
     expect(await missing.json()).toMatchObject({ success: false, code: 'CATALOG_NOT_FOUND' });
-    expect(await client.exists(`${prefix}item:does-not-exist`)).toBe(0);
+    const cache = getCatalogRuntime().cache;
+    expect(await client.exists(cache.key('item:does-not-exist'))).toBe(0);
 
     const invalid = await item('../etc/passwd');
     expect(invalid.status).toBe(404);

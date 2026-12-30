@@ -11,6 +11,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 只需读取仓库内容；不授予写权限，避免第三方 action 拿到多余的 token 范围
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Lint, typecheck & test (with Redis)
@@ -52,7 +56,7 @@ jobs:
 
       - name: Lint (catalog module & tests, blocking)
         working-directory: app
-        run: npx eslint src/lib/catalog src/app/api/catalog tests vitest.config.mts
+        run: npx eslint src/lib/catalog src/app/api/catalog tests vitest.config.mts scripts/wait-for-redis.mjs scripts/redis-url.mjs
 
       - name: Typecheck
         run: npm --prefix app run typecheck
@@ -62,3 +66,7 @@ jobs:
 
       - name: Test (vitest, integration tests use the real Redis service)
         run: npm --prefix app test
+
+      # next build 不需要 Postgres；用来确认路由表、类型与打包在 CI 环境下也通过
+      - name: Build (next build)
+        run: npm --prefix app run build
