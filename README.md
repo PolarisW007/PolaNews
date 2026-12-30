@@ -76,6 +76,28 @@ docker build -t polanews .
 docker run -p 3000:3000 -v $(pwd)/data:/app/data polanews
 ```
 
+## 测试与 CI
+
+测试基于 Vitest，其中目录缓存相关用例需要连接**真实 Redis**（不可用时直接失败，不跳过）。Redis 镜像与 CI、docker-compose 一致：`redis:7-alpine`。
+
+```bash
+# 1. 安装 app/ 依赖并启动 Redis（6379 被占用时可改成 -p 6390:6379，并用 REDIS_URL=redis://localhost:6390）
+npm ci --prefix app
+docker run -d --name polanews-redis-test -p 6379:6379 redis:7-alpine
+
+# 2. 在仓库根目录跑测试
+npm test            # 等价于 npm --prefix app run test（vitest run）
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint（全量；历史错误见下文）
+
+# 3. 跑完后清理
+docker rm -f polanews-redis-test
+```
+
+CI（`.github/workflows/ci.yml`）：push / pull_request 到 `main` 时，在 job 级 `services.redis`（`redis:7-alpine`，health-cmd `redis-cli ping`）上依次执行安装依赖 → lint → 类型检查 → 等待 Redis 就绪 → `vitest run`。全量 lint 目前因 `app/src/app/**/page.tsx` 的历史错误设为非阻塞，目录模块与测试目录的 lint 是阻塞的。
+
+详细说明（含目录接口缓存的环境变量）见 [app/README.md](app/README.md#测试与-ci)。
+
 ## 项目结构
 
 ```
