@@ -49,14 +49,19 @@ Model: zai-coding-cn/glm-5.4（Pi 直连智谱 GLM，未切换模型）
 - `maxRetriesPerRequest: null` 意味着共享客户端断连时命令永不 reject，因此缓存层用 `CATALOG_REDIS_TIMEOUT_MS`（默认 500ms）判定不可用并用 `CATALOG_REDIS_COOLDOWN_MS`（默认 5000ms）熔断；Redis 恢复后由 ioredis 自动重连，无需人工干预（A9 与真实服务器冒烟均验证）。
 - CI "等待 Redis 就绪"用 `app/scripts/wait-for-redis.mjs`（循环 PING，等价 `redis-cli ping`）而不是依赖 runner 是否自带 `redis-cli`；service 的 health-cmd 仍为 `redis-cli ping`。
 - Redis 侧 TTL = TTL + max-stale，陈旧判定在应用层按 `storedAt` 计算；陈旧年龄 = now − storedAt − TTL。
-- 陈旧回退响应的 `Cache-Control` 为 `no-store`（任务未规定，避免下游继续缓存已过期的值）。
-- 200/304 的 `Cache-Control: max-age` 按任务约定固定为 TTL（未按剩余新鲜期递减）。
+- 陈旧回退响应的 `Cache-Control` 初版为 `no-store`，按审查意见改为 `no-cache`（可存但每次必须 revalidate，客户端才能带旧表示 ETag 发条件请求）。
+- 200/304 的 `Cache-Control: max-age` 初版固定为 TTL，按审查意见改为：命中时剩余新鲜期 `floor(TTL − 年龄)`，刚写回时为完整 TTL。
+- ETag 初版按任务原文"优先用 provider 的 version/updatedAt"，按审查意见改为对实际响应字节做 sha1（强 ETag 契约：字节变了 ETag 必须变）；version 只作调试信息。
 
 ## Git Status
 
 - 工作树：`/Users/wangchang/orca/workspaces/PolaNews/catalog-cache`，分支 `PolarisW007/catalog-cache`，基于 `origin/main` dd6a399。
 - 主工作树（`/Users/wangchang/Desktop/WSYCursorCode/PolaNews`）及其未提交改动未被触碰。
-- Commit：`ebc55c4 feat(catalog): add ebook catalog read API with Redis stale-if-error cache, ETag/304 and CI`（本地提交，未 push、未开 PR；哈希记录提交为紧随其后的 docs 提交）。
+- Commits（均为本地提交，未 push、未开 PR，未 amend 既有提交）：
+  - `ebc55c4 feat(catalog): add ebook catalog read API with Redis stale-if-error cache, ETag/304 and CI`
+  - `fa7302b docs: record catalog cache commit hash`
+  - `455a8db fix(catalog): address review nits on ETag, stale age, Cache-Control, CI and logging`（审查修复）
+  - 哈希记录提交：紧随其后的 docs 提交。
 
 ## Release and Rollback
 
@@ -65,7 +70,34 @@ Model: zai-coding-cn/glm-5.4（Pi 直连智谱 GLM，未切换模型）
 ## Open Questions for Owner
 
 1. 清理 `app/src/app/**/page.tsx` 的 11 个 lint 历史错误后，把 `ci.yml` 全量 lint 的 `continue-on-error` 去掉。
-2. `Cache-Control: max-age` 是否改为剩余新鲜期（`TTL − 年龄`）而非固定 TTL。
-3. 并发过期时的回源未做请求合并/锁；目录量小暂不处理。
-4. `queue/redis.ts` 的共享客户端没有 `error` 监听，Redis 宕机期间 ioredis 会打印 `[ioredis] Unhandled error event`（既有行为，本次未改）。
-5. owner 在 main 工作树上有未提交的 `README.md`、`app/README.md` 改动；本次对两个 README 都追加了独立章节（"测试与 CI"），合并时可能有文本冲突。
+2. 并发过期时的回源未做请求合并/锁；目录量小暂不处理。
+3. `queue/redis.ts` 的共享客户端没有 `error` 监听，Redis 宕机期间 ioredis 会打印 `[ioredis] Unhandled error event`（既有行为，本次未改）。
+4. owner 在 main 工作树上有未提交的 `README.md`、`app/README.md` 改动；本次对两个 README 都追加了独立章节（"测试与 CI"），合并时可能有文本冲突。
+
+## Review Fix Round（2026-12-30）
+
+独立只读审查结论 PASS-with-nits，10 项全部接受并修复（无不同意项），提交 `455a8db`（新 commit，未 amend）：
+
+| # | 意见 | 修改文件 |
+| --- | --- | --- |
+| 1 major | 强 ETag 改为对实际响应字节做 sha1；version/updatedAt 只作调试信息 | `app/src/lib/catalog/etag.ts`、`representation.ts`（`sourceVersion`）、`cache.ts`（条目 `version` 字段、陈旧日志带 version） |
+| 2 minor | 陈旧年龄在决定回退那一刻重新计算；新增跨越 max-stale 边界用例 | `app/src/lib/catalog/cache.ts`、`app/tests/catalog/cache-fallback.test.ts`、`app/tests/helpers/catalog.ts`（`fail-after` 模式） |
+| 3 minor | 命中时 `max-age = floor(TTL − 年龄)`，最小 0 | `app/src/lib/catalog/respond.ts`、`app/tests/catalog/{cache-fallback,routes}.test.ts`、`app/README.md` |
+| 4 minor | `wait-for-redis` 输出屏蔽 REDIS_URL 的密码 | `app/scripts/redis-url.mjs`（新）、`app/scripts/wait-for-redis.mjs`、`app/tests/setup/require-redis.ts`、`app/tests/catalog/wait-for-redis.test.ts`（新） |
+| 5 minor | CI 加 `permissions: contents: read` 与 `npm --prefix app run build` | `.github/workflows/ci.yml` |
+| 6 minor | logger 调用包 try/catch，logger 抛错不影响 `read()` | `app/src/lib/catalog/cache.ts`（`emit`）、`cache-fallback.test.ts` 新增用例 |
+| 7 nit | `spyOn` 在 `afterEach` 统一 `restoreAllMocks` | `app/tests/catalog/{cache-fallback,routes}.test.ts` |
+| 8 nit | A8/A9 端口由代理独占（`listen(0)`），移除 `getClosedPort` | `app/tests/helpers/redis.ts`、`cache-fallback.test.ts` |
+| 9 nit | A6 改为"2999ms 未落定、3000ms 回退"的非平凡断言 + 真实耗时 < 超时 | `cache-fallback.test.ts` |
+| 10 设计 | 陈旧回退 `Cache-Control` 由 `no-store` 改为 `no-cache`；A7 的 503 仍 `no-store` | `app/src/lib/catalog/respond.ts`、`routes.test.ts`（A14）、`app/README.md`、PRD/SDD/需求文档 |
+
+### 重跑证据（Node v22.22.2，docker `redis:7-alpine` 7.4.8 @ localhost:6390）
+
+- `REDIS_URL=redis://localhost:6390 npx -y -p node@22.22.2 npm --prefix app test` → Test Files 6 passed / Tests 42 passed，连续 6 次一致。
+- `npx -y -p node@22.22.2 npm --prefix app run typecheck` → 通过。
+- scoped eslint（`src/lib/catalog src/app/api/catalog tests vitest.config.mts scripts/wait-for-redis.mjs scripts/redis-url.mjs`）→ 0 问题。
+- `REDIS_URL=redis://localhost:6390 npx -y -p node@22.22.2 npm --prefix app run build` → ✓ Compiled successfully，路由表含 `/api/catalog`、`/api/catalog/[id]`。
+- 全量 `npm --prefix app run lint` → 仍为 11 errors / 19 warnings，与 main 基线一致（catalog/tests 目录 0 个）。
+- `REDIS_URL=redis://127.0.0.1:1 npm test` → exit 1（Redis 不可用不 skip）。
+- `next start` 冒烟：ETag = `shasum` 响应体；miss `max-age=60`，2s 后 hit `max-age=57`，304 同；Redis 停止 → bypass 0.505s，恢复 → hit。
+- 详见 `test-reports/2026-12-30-catalog-cache-test.md`。

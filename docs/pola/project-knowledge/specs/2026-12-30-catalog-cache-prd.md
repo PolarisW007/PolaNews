@@ -1,7 +1,7 @@
 # PRD: 电子书目录读接口（缓存回退 + ETag/304）
 
 Date: 2026-12-30
-Status: 已实现（分支 `PolarisW007/catalog-cache`，未 push、未开 PR）
+Status: 已实现并按只读审查意见修复（分支 `PolarisW007/catalog-cache`，未 push、未开 PR）
 关联：需求 `requirements/2026-12-30-catalog-cache-requirements.md`、方案 `architecture/2026-12-30-catalog-cache-sdd.md`
 
 ## 1. 背景与问题
@@ -31,15 +31,15 @@ Status: 已实现（分支 `PolarisW007/catalog-cache`，未 push、未开 PR）
 | 头 | 取值 | 说明 |
 | --- | --- | --- |
 | `X-Cache` | `hit` / `miss` / `stale` / `bypass` / `error` | 本次响应走了哪条路径 |
-| `ETag` | `"<sha1>"` 强 ETag | 优先由 provider 的 `version` 生成，其次 `updatedAt`，最后对响应体做 sha1 |
-| `Cache-Control` | `public, max-age=<TTL>`；陈旧回退与错误响应为 `no-store` | |
+| `ETag` | `"<sha1>"` 强 ETag | 对实际响应字节做 sha1；provider 的 `version` / `updatedAt` 只作调试信息，不参与 ETag（字节变了 ETag 必须变） |
+| `Cache-Control` | 刚写回：`public, max-age=<TTL>`；命中：`public, max-age=<剩余新鲜期>`（TTL − 年龄，向下取整，最小 0）；陈旧回退：`no-cache`；404/503：`no-store` | 陈旧值用 `no-cache`（可存但每次必须 revalidate），客户端才能带旧表示的 ETag 发条件请求 |
 | `Warning` | `110 polanews "Response is stale"` | 仅陈旧回退（含其 304） |
 
 ## 4. 缓存与回退规则
 
 1. 命中且未过期（年龄 < TTL）：直接返回，`X-Cache: hit`，不调数据源。
 2. 已过期：在 `CATALOG_SOURCE_TIMEOUT_MS`（默认 3000ms）内数据源成功 → 写回 Redis（TTL = TTL + max-stale）→ `X-Cache: miss`。
-3. 已过期且数据源失败/超时，陈旧年龄 ≤ `CATALOG_CACHE_MAX_STALE_SECONDS`（默认 3600s）→ 返回旧值，`X-Cache: stale` + `Warning: 110`，`Cache-Control: no-store`；不写回、不延长 TTL；打一条结构化 JSON 日志。
+3. 已过期且数据源失败/超时，陈旧年龄 ≤ `CATALOG_CACHE_MAX_STALE_SECONDS`（默认 3600s）→ 返回旧值，`X-Cache: stale` + `Warning: 110`，`Cache-Control: no-cache`；不写回、不延长 TTL；打一条结构化 JSON 日志。陈旧年龄按**决定回退那一刻**计算（包含数据源耗时），所以数据源耗时跨越 max-stale 边界时返回 503。
 4. 陈旧年龄 > max-stale → 503，`no-store`，无 stale 头。
 5. Redis 不可用 → 直连数据源：成功 200 `X-Cache: bypass`（不写回）/ 失败 503；不抛未捕获异常；熔断 `CATALOG_REDIS_COOLDOWN_MS` 后自动重试 Redis。
 6. `CATALOG_CACHE_ENABLED=false` → 跳过缓存（`X-Cache: bypass`），用于回滚。

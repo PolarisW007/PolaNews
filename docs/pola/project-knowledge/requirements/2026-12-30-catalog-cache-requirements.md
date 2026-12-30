@@ -62,7 +62,8 @@ Risk: P2（新增只读接口与缓存模块；不改数据库 schema、不改�
 - A13 数据变更后旧 ETag → 200 + 新内容，ETag 变化。
 - A14 陈旧回退状态下带旧表示的 ETag → 304 且 `X-Cache: stale`。
 - A15 If-None-Match 列表含当前 ETag → 304。
-- T1 CI：`ci.yml` 在 push / pull_request 到 main 时运行；lint → 类型检查 → 等待 Redis → `vitest run`。
+- T1 CI：`ci.yml` 在 push / pull_request 到 main 时运行；lint → 类型检查 → 等待 Redis → `vitest run` → `next build`；`permissions: contents: read`。
+- 审查修复（2026-12-30）：ETag 对实际响应字节做 sha1（provider version 只作调试信息）；陈旧年龄按回退那一刻计算；命中时 `max-age` 为剩余新鲜期；陈旧回退 `Cache-Control: no-cache`；`wait-for-redis` 输出屏蔽密码；logger 抛错不影响读路径。
 
 ## Stability and Security Gate
 
