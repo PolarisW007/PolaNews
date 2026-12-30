@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# 同一分支的新推送会取消尚未结束的旧运行
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 只需读取仓库内容；不授予写权限，避免第三方 action 拿到多余的 token 范围
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint, typecheck & test (with Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      # 与 docker-compose.yml 使用同一镜像；健康检查通过后才执行后续步骤
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      REDIS_URL: redis://localhost:6379
+      CATALOG_CACHE_ENABLED: 'true'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --prefix app --no-audit --no-fund
+
+      # 全量 lint 目前有 11 个历史错误（均在 app/src/app/**/page.tsx，react-hooks / no-unescaped-entities），
+      # 与本仓库的测试无关，因此先设为非阻塞，输出仍会在日志里显示。
+      # TODO(owner): 清理历史错误后删除 continue-on-error，让全量 lint 成为硬门禁。
+      - name: Lint (whole app, non-blocking until legacy errors are fixed)
+        run: npm --prefix app run lint
+        continue-on-error: true
+
+      - name: Lint (catalog module & tests, blocking)
+        working-directory: app
+        run: npx eslint src/lib/catalog src/app/api/catalog tests vitest.config.mts scripts/wait-for-redis.mjs scripts/redis-url.mjs
+
+      - name: Typecheck
+        run: npm --prefix app run typecheck
+
+      - name: Wait for Redis (PING)
+        run: npm --prefix app run wait:redis
+
+      - name: Test (vitest, integration tests use the real Redis service)
+        run: npm --prefix app test
+
+      # next build 不需要 Postgres；用来确认路由表、类型与打包在 CI 环境下也通过
+      - name: Build (next build)
+        run: npm --prefix app run build
