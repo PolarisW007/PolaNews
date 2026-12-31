@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
 import { query, queryOne, execute } from '@/lib/db/schema';
 import { getCurrentUser } from '@/lib/auth';
+import { cacheFeeds, getCachedFeeds, invalidateFeedsCache } from '@/lib/rss/feeds-cache';
 import type { Feed } from '@/lib/types';
 
 function rowToFeed(row: Record<string, unknown>): Feed {
@@ -23,16 +24,12 @@ function rowToFeed(row: Record<string, unknown>): Feed {
   };
 }
 
-let feedsCache: { data: Feed[]; ts: number } | null = null;
-const FEEDS_CACHE_TTL = 120_000;
-
-export function invalidateFeedsCache() { feedsCache = null; }
-
 export async function GET() {
   try {
-    if (feedsCache && Date.now() - feedsCache.ts < FEEDS_CACHE_TTL) {
+    const cachedFeeds = getCachedFeeds();
+    if (cachedFeeds) {
       return NextResponse.json(
-        { success: true, data: feedsCache.data },
+        { success: true, data: cachedFeeds },
         { headers: { 'Cache-Control': 'public, max-age=60, stale-while-revalidate=120' } },
       );
     }
@@ -42,7 +39,7 @@ export async function GET() {
     );
 
     const feeds = rows.map(rowToFeed);
-    feedsCache = { data: feeds, ts: Date.now() };
+    cacheFeeds(feeds);
     return NextResponse.json(
       { success: true, data: feeds },
       { headers: { 'Cache-Control': 'public, max-age=60, stale-while-revalidate=120' } },
