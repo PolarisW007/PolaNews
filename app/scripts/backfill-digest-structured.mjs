@@ -76,7 +76,7 @@ function collectStories(digest) {
 async function callLLM(env, stories, date) {
   const apiKey = env.LLM_API_KEY || process.env.LLM_API_KEY || '';
   const apiBase = env.LLM_API_BASE || process.env.LLM_API_BASE || 'https://api.minimaxi.com/v1';
-  const model = env.LLM_MODEL || process.env.LLM_MODEL || 'MiniMax-M3';
+  const model = env.LLM_MODEL || process.env.LLM_MODEL || 'MiniMax-M3.1-Flash';
   if (!apiKey) return null;
 
   const articleList = stories.map((s, i) => (
@@ -98,6 +98,7 @@ async function callLLM(env, stories, date) {
       model,
       temperature: 0.2,
       max_tokens: 2500,
+      ...(model.startsWith('MiniMax-M3.1') ? { reasoning_effort: 'low' } : {}),
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: `日期：${date}\n\n${articleList}` },

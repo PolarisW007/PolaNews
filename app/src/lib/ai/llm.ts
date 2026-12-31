@@ -1,8 +1,8 @@
 import { cleanStructuredDigest, type StructuredDigest } from '../digest-clean';
 
 const API_KEY = process.env.LLM_API_KEY || '';
-const API_BASE = process.env.LLM_API_BASE || 'https://api.openai.com/v1';
-const MODEL = process.env.LLM_MODEL || 'gpt-4o-mini';
+const API_BASE = process.env.LLM_API_BASE || 'https://api.minimaxi.com/v1';
+const MODEL = process.env.LLM_MODEL || 'MiniMax-M3.1-Flash';
 
 const ALLOW_MOCK_MODE = process.env.NODE_ENV !== 'production' || process.env.LLM_ALLOW_MOCK === 'true';
 const MOCK_MODE = !API_KEY && ALLOW_MOCK_MODE;
@@ -79,6 +79,7 @@ export async function callLLM(
       messages,
       temperature: 0.3,
       max_tokens: 4000,
+      ...(MODEL.startsWith('MiniMax-M3.1') ? { reasoning_effort: 'low' } : {}),
     }),
     signal: controller.signal,
   });
@@ -94,7 +95,9 @@ export async function callLLM(
     choices?: Array<{ message?: { content?: string } }>;
   };
   const content = data.choices?.[0]?.message?.content ?? '';
-  return stripReasoning(content).trim();
+  const answer = stripReasoning(content).trim();
+  if (!answer) throw new Error('LLM API error: empty final content');
+  return answer;
 }
 
 export function isLLMProviderError(error: unknown): boolean {

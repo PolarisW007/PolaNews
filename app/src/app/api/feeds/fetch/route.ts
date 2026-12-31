@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentUser } from '@/lib/auth';
 import { queryOne } from '@/lib/db/schema';
 import { fetchAllFeeds, runFullIngest } from '@/lib/rss/engine';
 import { invalidateDigestCache } from '@/lib/services/digest-cache';
-import { invalidateFeedsCache } from '@/app/api/feeds/route';
+import { invalidateFeedsCache } from '@/lib/rss/feeds-cache';
 
 /**
  * 手动抓取：与 scheduler 同一条管道（抓取 → 翻译 → 中文 AI 摘要 → 分类 → 合成中文语音），
@@ -18,6 +19,11 @@ async function readBody(req: NextRequest): Promise<Record<string, unknown>> {
 
 export async function POST(req: NextRequest) {
   try {
+    const user = await getCurrentUser(req);
+    if (!user) {
+      return NextResponse.json({ success: false, error: '请先登录后再抓取' }, { status: 401 });
+    }
+
     const body = await readBody(req);
     const feedId = typeof body.feed_id === 'string' ? body.feed_id : '';
     const feedIds = Array.isArray(body.feed_ids)

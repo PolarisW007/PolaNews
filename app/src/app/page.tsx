@@ -604,6 +604,12 @@ export default function HomePage() {
 
   const handleManualFetch = async () => {
     if (fetching) return;
+    const token = localStorage.getItem('auth_token');
+    if (!token) {
+      setFetchProgress(0);
+      setFetchMsg('请先登录后再抓取');
+      return;
+    }
     setFetching(true);
     setFetchProgress(0);
     setFetchMsg('正在连接 RSS 源...');
@@ -629,6 +635,7 @@ export default function HomePage() {
       const timeout = setTimeout(() => controller.abort(), 120_000);
       const res = await fetch(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/api/feeds/fetch`, {
         method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
       });
       clearTimeout(timeout);
