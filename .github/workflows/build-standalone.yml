@@ -1,0 +1,68 @@
+name: Build standalone (linux-x64)
+
+# 生产机只有 3G 内存，在上面跑 next build 会把整机拖垮（2026-12-31 事故）；
+# 改为在 CI 构建 Next standalone 产物并上传 artifact，服务器只解压 + 重启 supervisor。
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - '.node-version'
+      - '.github/workflows/build-standalone.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-standalone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: next build → standalone tarball
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      # src/lib/services/tts.ts 在模块加载时要求生产环境的音频目录为绝对路径（部署守卫）
+      POLANEWS_AUDIO_DIR: /tmp/polanews-audio
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --prefix app --no-audit --no-fund
+
+      - name: Build (next build, output: standalone)
+        run: npm --prefix app run build
+
+      # 与 deploy:doctor --release 的要求一致：static 与 public 必须在 standalone 内也有一份
+      - name: Assemble standalone release layout
+        working-directory: app
+        run: |
+          rm -rf .next/standalone/.next/static .next/standalone/public
+          cp -a .next/static .next/standalone/.next/static
+          cp -a public .next/standalone/public
+          npm run deploy:doctor -- --release
+
+      - name: Pack .next
+        run: |
+          NAME="polanews-next-${GITHUB_SHA::7}-linux-x64"
+          tar -C app -czf "$NAME.tar.gz" .next
+          sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          ls -lh "$NAME.tar.gz" && cat "$NAME.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polanews-next-${{ github.sha }}-linux-x64
+          path: |
+            polanews-next-*-linux-x64.tar.gz
+            polanews-next-*-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
