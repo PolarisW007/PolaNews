@@ -35,7 +35,7 @@ jobs:
       REDIS_URL: redis://localhost:6379
       CATALOG_CACHE_ENABLED: 'true'
       # src/lib/services/tts.ts 在模块加载时要求生产环境的音频目录为绝对路径（部署守卫），next build 收集页面数据时也会执行
-      POLANEWS_AUDIO_DIR: ${{ runner.temp }}/polanews-audio
+      POLANEWS_AUDIO_DIR: /tmp/polanews-audio
       CI: 'true'
     steps:
       - uses: actions/checkout@v4
