@@ -39,7 +39,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefix app --no-audit --no-fund
 
-      - name: Build (next build, output: standalone)
+      - name: Build (next build with standalone output)
         run: npm --prefix app run build
 
       # 与 deploy:doctor --release 的要求一致：static 与 public 必须在 standalone 内也有一份
