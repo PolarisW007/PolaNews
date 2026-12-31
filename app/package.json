@@ -11,6 +11,9 @@
     "start": "next start",
     "deploy:doctor": "node scripts/polanews_deploy_doctor.mjs",
     "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "wait:redis": "node scripts/wait-for-redis.mjs",
     "cli": "node ./bin/polanews.mjs",
     "harness:digest": "node --experimental-strip-types scripts/harness-digest-clean.mjs",
     "harness:feeds": "node scripts/harness-feeds.mjs",
@@ -64,6 +67,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.1.6",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^4.1.12"
   }
 }

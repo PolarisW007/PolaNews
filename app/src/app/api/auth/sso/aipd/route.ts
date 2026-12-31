@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
-import { checkAipdSession } from '@/lib/aipd-sso';
+import { checkPolauuhSession } from '@/lib/aipd-sso';
 import { generateToken } from '@/lib/auth';
 import { query, queryOne } from '@/lib/db/schema';
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await checkAipdSession(req);
+    const session = await checkPolauuhSession(req);
     if (!session) {
       return NextResponse.json({ success: false, error: '织梦空间登录态无效' }, { status: 401 });
     }
