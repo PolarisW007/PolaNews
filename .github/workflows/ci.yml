@@ -34,6 +34,8 @@ jobs:
     env:
       REDIS_URL: redis://localhost:6379
       CATALOG_CACHE_ENABLED: 'true'
+      # src/lib/services/tts.ts 在模块加载时要求生产环境的音频目录为绝对路径（部署守卫），next build 收集页面数据时也会执行
+      POLANEWS_AUDIO_DIR: ${{ runner.temp }}/polanews-audio
       CI: 'true'
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +68,10 @@ jobs:
 
       - name: Test (vitest, integration tests use the real Redis service)
         run: npm --prefix app test
+
+      # tests/stability-*.test.ts 基于 node:test，vitest 不收集（见 vitest.config.mts 的 exclude）
+      - name: Test stability (node:test)
+        run: npm --prefix app run test:stability
 
       # next build 不需要 Postgres；用来确认路由表、类型与打包在 CI 环境下也通过
       - name: Build (next build)
